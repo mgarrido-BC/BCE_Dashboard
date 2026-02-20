@@ -1,28 +1,75 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { DateRangePicker } from './components/DateRangePicker';
 import { MetricCard } from './components/MetricCard';
 import { ParameterChart } from './components/ParameterChart';
-import { generateTimeSeriesData, getLatestValue } from './utils/dataGenerator';
+import { fetchSensorData, toChartFormat, generateTimeSeriesData, getLatestValue } from './utils/apiClient';
+import type { SensorDataSet } from './utils/apiClient';
 
 export default function App() {
   const [dateRange, setDateRange] = useState({ start: 0, end: 180 });
+  
+  // Real sensor data from AquaPi
+  const [sensorData, setSensorData] = useState<SensorDataSet | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
+  const [apiError, setApiError] = useState(false);
 
-  // Real-Time Sensors
-  const phData = useMemo(() => generateTimeSeriesData(180, 7.5, 0.5), []);
-  const tempData = useMemo(() => generateTimeSeriesData(180, 22, 3), []);
-  const orpData = useMemo(() => generateTimeSeriesData(180, 350, 50), []);
-  const ammoniaData = useMemo(() => generateTimeSeriesData(180, 0.5, 0.3), []);
-  const salinityData = useMemo(() => generateTimeSeriesData(180, 35, 2), []);
+  // Fetch real data from AquaPi (via Vercel proxy)
+  const loadSensorData = useCallback(async () => {
+    try {
+      const data = await fetchSensorData();
+      if (data) {
+        setSensorData(data);
+        setApiError(false);
+        setLastUpdate(new Date());
+      } else {
+        setApiError(true);
+      }
+    } catch {
+      setApiError(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  // Lab Analysis
+  // Fetch on mount + refresh every 60 seconds
+  useEffect(() => {
+    loadSensorData();
+    const interval = setInterval(loadSensorData, 60000);
+    return () => clearInterval(interval);
+  }, [loadSensorData]);
+
+  // Real-Time Sensor charts (from API, with fallback to generated data)
+  const phData = useMemo(() => 
+    sensorData ? toChartFormat(sensorData.ph) : generateTimeSeriesData(180, 8.2, 0.3),
+    [sensorData]
+  );
+  const tempData = useMemo(() => 
+    sensorData ? toChartFormat(sensorData.temperature) : generateTimeSeriesData(180, 26, 2),
+    [sensorData]
+  );
+  const orpData = useMemo(() => 
+    sensorData ? toChartFormat(sensorData.orp) : generateTimeSeriesData(180, 350, 50),
+    [sensorData]
+  );
+  const ammoniaData = useMemo(() => 
+    sensorData ? toChartFormat(sensorData.ammonia) : generateTimeSeriesData(180, 0.004, 0.002),
+    [sensorData]
+  );
+  const salinityData = useMemo(() => 
+    sensorData ? toChartFormat(sensorData.salinity) : generateTimeSeriesData(180, 35, 2),
+    [sensorData]
+  );
+
+  // Lab Analysis (still generated - no API for these yet)
   const alkalinityData = useMemo(() => generateTimeSeriesData(180, 120, 20), []);
-  const calciumData = useMemo(() => generateTimeSeriesData(180, 420, 30), []);
-  const magnesiumData = useMemo(() => generateTimeSeriesData(180, 1300, 100), []);
+  const calciumData = useMemo(() => generateTimeSeriesData(180, 440, 20), []);
+  const magnesiumData = useMemo(() => generateTimeSeriesData(180, 1440, 60), []);
   const nitrateData = useMemo(() => generateTimeSeriesData(180, 5, 2), []);
   const phosphateData = useMemo(() => generateTimeSeriesData(180, 0.05, 0.03), []);
 
-  // Environmental
+  // Environmental (still generated - could wire to weather API later)
   const tideData = useMemo(() => generateTimeSeriesData(180, 1.5, 1.2), []);
   const oceanTempData = useMemo(() => generateTimeSeriesData(180, 18, 4), []);
   const windData = useMemo(() => generateTimeSeriesData(180, 15, 8), []);
@@ -31,6 +78,11 @@ export default function App() {
   // Filter data based on date range
   const filteredData = (data: any[]) => 
     data.filter((_, index) => index >= dateRange.start && index <= dateRange.end);
+
+  // Latest values for header cards (real if available, fallback otherwise)
+  const latestTemp = sensorData?.latest.temperature ?? getLatestValue(tempData);
+  const latestPh = sensorData?.latest.ph ?? getLatestValue(phData);
+  const latestOrp = sensorData?.latest.orp ?? getLatestValue(orpData);
 
   return (
     <div className="flex h-screen bg-[#1a1d24] text-gray-300 overflow-hidden">
@@ -41,10 +93,28 @@ export default function App() {
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Top Bar */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800">
-          {/* Title */}
+          {/* Title + Status */}
           <div>
             <h1 className="text-lg font-semibold text-gray-100 tracking-wide">BCE RESEARCH STATION</h1>
-            <p className="text-xs text-gray-500 mt-0.5">Environmental Monitoring System</p>
+            <div className="flex items-center gap-2 mt-0.5">
+              <p className="text-xs text-gray-500">Environmental Monitoring System</p>
+              {/* Live indicator */}
+              {sensorData && !apiError && (
+                <div className="flex items-center gap-1">
+                  <div className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></div>
+                  <span className="text-[10px] text-green-500/70">LIVE</span>
+                </div>
+              )}
+              {apiError && (
+                <div className="flex items-center gap-1">
+                  <div className="w-1.5 h-1.5 rounded-full bg-yellow-500"></div>
+                  <span className="text-[10px] text-yellow-500/70">OFFLINE</span>
+                </div>
+              )}
+              {loading && (
+                <span className="text-[10px] text-gray-600">Loading...</span>
+              )}
+            </div>
           </div>
 
           {/* Date Range Picker */}
@@ -60,21 +130,21 @@ export default function App() {
           <div className="flex gap-3">
             <MetricCard 
               label="TEMP"
-              value={getLatestValue(tempData).toFixed(1)}
+              value={latestTemp.toFixed(1)}
               unit="°C"
               color="cyan"
               data={tempData.slice(-20)}
             />
             <MetricCard 
               label="pH"
-              value={getLatestValue(phData).toFixed(2)}
+              value={latestPh.toFixed(2)}
               unit=""
               color="yellow"
               data={phData.slice(-20)}
             />
             <MetricCard 
               label="ORP"
-              value={getLatestValue(orpData).toFixed(0)}
+              value={latestOrp.toFixed(0)}
               unit="mV"
               color="green"
               data={orpData.slice(-20)}
@@ -89,6 +159,11 @@ export default function App() {
             <div className="flex items-center mb-3">
               <div className="w-1 h-4 bg-cyan-500 mr-3"></div>
               <h2 className="text-xs tracking-widest text-gray-400 uppercase">Real-Time Sensors</h2>
+              {lastUpdate && (
+                <span className="text-[10px] text-gray-600 ml-3">
+                  Updated {lastUpdate.toLocaleTimeString()}
+                </span>
+              )}
             </div>
             <div className="grid grid-cols-3 gap-4">
               <ParameterChart 
@@ -97,8 +172,8 @@ export default function App() {
                 dataKey="value"
                 color="#22d3ee"
                 unit="pH"
-                min={6}
-                max={9}
+                min={7.5}
+                max={8.8}
               />
               <ParameterChart 
                 title="TEMPERATURE"
@@ -106,8 +181,8 @@ export default function App() {
                 dataKey="value"
                 color="#facc15"
                 unit="°C"
-                min={15}
-                max={30}
+                min={24}
+                max={28}
               />
               <ParameterChart 
                 title="OXIDATION-REDUCTION POTENTIAL"
@@ -125,7 +200,7 @@ export default function App() {
                 color="#4ade80"
                 unit="mg/L"
                 min={0}
-                max={2}
+                max={0.05}
               />
               <ParameterChart 
                 title="SALINITY"
@@ -147,6 +222,7 @@ export default function App() {
             <div className="flex items-center mb-3">
               <div className="w-1 h-4 bg-yellow-500 mr-3"></div>
               <h2 className="text-xs tracking-widest text-gray-400 uppercase">Lab Analysis</h2>
+              <span className="text-[10px] text-gray-600 ml-3">Sample data</span>
             </div>
             <div className="grid grid-cols-3 gap-4">
               <ParameterChart 
@@ -164,7 +240,7 @@ export default function App() {
                 dataKey="value"
                 color="#a78bfa"
                 unit="mg/L"
-                min={350}
+                min={400}
                 max={480}
               />
               <ParameterChart 
@@ -173,7 +249,7 @@ export default function App() {
                 dataKey="value"
                 color="#f472b6"
                 unit="mg/L"
-                min={1100}
+                min={1350}
                 max={1500}
               />
               <ParameterChart 
@@ -205,6 +281,7 @@ export default function App() {
             <div className="flex items-center mb-3">
               <div className="w-1 h-4 bg-green-500 mr-3"></div>
               <h2 className="text-xs tracking-widest text-gray-400 uppercase">Environmental</h2>
+              <span className="text-[10px] text-gray-600 ml-3">Sample data</span>
             </div>
             <div className="grid grid-cols-3 gap-4">
               <ParameterChart 
