@@ -1,26 +1,20 @@
-// Vercel Serverless Function - Proxies requests to AquaPi API
-// This runs on Vercel's servers, NOT in the browser.
-// The Cloudflare Access secrets stay here, invisible to visitors.
-
 export default async function handler(req, res) {
-  // Allow requests from the dashboard
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET');
-  
-  // Read secrets from Vercel environment variables
+
   const clientId = process.env.CF_ACCESS_CLIENT_ID;
   const clientSecret = process.env.CF_ACCESS_CLIENT_SECRET;
 
   if (!clientId || !clientSecret) {
-    return res.status(500).json({ 
-      error: 'Missing Cloudflare Access credentials. Add CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET in Vercel dashboard.' 
+    return res.status(500).json({
+      error: 'Missing credentials',
+      hasClientId: !!clientId,
+      hasClientSecret: !!clientSecret
     });
   }
 
-  // Which AquaPi endpoint to call
   const endpoint = req.query.endpoint || 'sensors/all';
-  const baseUrl = 'https://aquapi-db.workstation1606.dev';
-  const url = `${baseUrl}/${endpoint}`;
+  const url = `https://aquapi-db.workstation1606.dev/${endpoint}`;
 
   try {
     const response = await fetch(url, {
@@ -31,22 +25,31 @@ export default async function handler(req, res) {
       },
     });
 
+    const text = await response.text();
+
     if (!response.ok) {
-      return res.status(response.status).json({ 
-        error: `AquaPi API returned ${response.status}` 
+      return res.status(502).json({
+        error: `AquaPi returned ${response.status}`,
+        statusCode: response.status,
+        body: text.substring(0, 500)
       });
     }
 
-    const data = await response.json();
-    
-    // Cache for 60 seconds so we don't hammer the Pi
-    res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');
-    return res.status(200).json(data);
-    
+    try {
+      const data = JSON.parse(text);
+      res.setHeader('Cache-Control', 's-maxage=60, stale-while-revalidate=120');
+      return res.status(200).json(data);
+    } catch {
+      return res.status(502).json({
+        error: 'Response was not JSON',
+        body: text.substring(0, 500)
+      });
+    }
+
   } catch (error) {
-    console.error('Proxy error:', error);
-    return res.status(502).json({ 
-      error: 'Failed to reach AquaPi API. Is the Pi online?' 
+    return res.status(502).json({
+      error: 'Fetch failed',
+      message: error.message
     });
   }
 }
